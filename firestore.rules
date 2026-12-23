@@ -1,0 +1,68 @@
+rules_version = '2';
+
+// 기본은 모두 막고, 아래에서 허용한 것만 연다. (보안 문서 권한표와 같다)
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function userDoc() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function hasUserDoc() {
+      return signedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    // 동의까지 마친 사람만 업무 자료를 본다.
+    function agreed() {
+      return hasUserDoc() && userDoc().get('consent', {}).get('agreedAt', null) != null;
+    }
+
+    function isOwner() {
+      return agreed() && userDoc().role == 'owner';
+    }
+
+    function isStaff() {
+      return agreed() && userDoc().role == 'staff';
+    }
+
+    function isMember() {
+      return isOwner() || isStaff();
+    }
+
+    // 사용자: 본인 것만 읽는다(사장은 모두). 쓰기는 서버 함수만 한다.
+    // role은 서버만 바꾸므로, 직원이 자기 role을 owner로 바꾸는 쓰기는 여기서 막힌다.
+    match /users/{uid} {
+      allow read: if signedIn() && (request.auth.uid == uid || isOwner());
+      allow write: if false;
+    }
+
+    // 공개 문서: 사장·직원 읽기·쓰기. 지우기는 사장만.
+    match /customers/{id} {
+      allow read, create, update: if isMember();
+      allow delete: if isOwner();
+    }
+    match /deals/{id} {
+      allow read, create, update: if isMember();
+      allow delete: if isOwner();
+    }
+
+    // 사장만 읽는 문서: 연락처와 금액. 직원은 읽기·쓰기 모두 불가.
+    match /customersPrivate/{id} {
+      allow read, write: if isOwner();
+    }
+    match /dealsPrivate/{id} {
+      allow read, write: if isOwner();
+    }
+
+    // 설정: 사장·직원 읽기, 쓰기는 사장만.
+    match /settings/{id} {
+      allow read: if isMember();
+      allow write: if isOwner();
+    }
+  }
+}
